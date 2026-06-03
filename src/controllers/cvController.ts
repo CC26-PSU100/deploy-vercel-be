@@ -2,9 +2,10 @@ import { Request, Response } from "express";
 import fs from "fs";
 import path from "path";
 import axios from "axios";
-import { UploadApiResponse } from "cloudinary";
 import cloudinary from "../config/cloudinary";
 import prisma from "../config/prisma";
+import { cleanAnalysisResult } from "../services/aiCleaner";
+
 
 function formatFileSize(bytes: number): string {
    if (bytes === 0) return "0 Bytes";
@@ -70,18 +71,18 @@ export const uploadCv = async (req: any, res: Response) => {
       const folderPath = userId ? `cvs/${userId}` : "cvs/guests";
 
       let fileUrl = "";
-      const result = await new Promise<UploadApiResponse>((resolve, reject) => {
-         const stream = cloudinary.uploader.upload_stream(
-            {
-               folder: folderPath,
-               public_id: path.parse(file.originalname).name,
-               resource_type: "auto",
-            },
-            (err, res) => (err ? reject(err) : resolve(res!)),
-         );
-         stream.end(file.buffer);
-      });
-      fileUrl = result.secure_url;
+      try {
+         const result = await cloudinary.uploader.upload(file.path, {
+            folder: folderPath,
+            public_id: path.parse(file.filename).name,
+            resource_type: "auto",
+         });
+         fileUrl = result.secure_url;
+      } finally {
+         if (fs.existsSync(file.path)) {
+            fs.unlinkSync(file.path);
+         }
+      }
 
       const ipAddress = req.ip;
 
@@ -388,36 +389,44 @@ export const uploadAndAnalyse = async (req: any, res: Response) => {
       let fileUrl = "";
       let analysisResult: any;
 
-      const fileBlob = new Blob([file.buffer], { type: file.mimetype });
-      const formData = new FormData();
-      formData.append("file", fileBlob, file.originalname);
+      try {
+         const fileBuffer = fs.readFileSync(file.path);
+         const fileBlob = new Blob([fileBuffer], { type: file.mimetype });
+         const formData = new FormData();
+         formData.append("file", fileBlob, file.originalname);
 
-      const folderPath = userId ? `cvs/${userId}` : "cvs/guests";
+         const folderPath = userId ? `cvs/${userId}` : "cvs/guests";
 
-      const [aiResponse, cloudinaryResult] = await Promise.all([
-         axios.post(
-            "https://cv-recommender-306785532444.asia-southeast2.run.app/recommend",
-            formData,
-            {
-               headers: { "Content-Type": "multipart/form-data" },
-               timeout: 55000,
-            },
-         ),
-         new Promise<UploadApiResponse>((resolve, reject) => {
-            const stream = cloudinary.uploader.upload_stream(
-               {
-                  folder: folderPath,
-                  public_id: path.parse(file.originalname).name,
-                  resource_type: "auto",
+         const [aiResponse, cloudinaryResult] = await Promise.all([
+            axios.post("https://cv-recommender-306785532444.asia-southeast2.run.app/recommend", formData, {
+               headers: {
+                  "Content-Type": "multipart/form-data",
                },
-               (err, res) => (err ? reject(err) : resolve(res!)),
-            );
-            stream.end(file.buffer);
-         }),
-      ]);
+            }),
+            cloudinary.uploader.upload(file.path, {
+               folder: folderPath,
+               public_id: path.parse(file.filename).name,
+               resource_type: "auto",
+            })
+         ]);
 
-      analysisResult = aiResponse.data;
-      fileUrl = cloudinaryResult.secure_url;
+         analysisResult = aiResponse.data;
+
+         // Clean analysis result with Gen AI if key is available
+         if (process.env.DEEPSEEK_API_KEY) {
+            try {
+               analysisResult = await cleanAnalysisResult(analysisResult);
+            } catch (cleanErr) {
+               console.error("Gen AI cleaning failed, falling back to raw data:", cleanErr);
+            }
+         }
+
+         fileUrl = cloudinaryResult.secure_url;
+      } finally {
+         if (fs.existsSync(file.path)) {
+            fs.unlinkSync(file.path);
+         }
+      }
 
       const ipAddress = req.ip;
 
@@ -552,20 +561,29 @@ export const analyseCv = async (req: any, res: Response) => {
 
       const startTime = Date.now();
 
-      const fileResponse = await axios.get(cv.fileUrl, { responseType: "arraybuffer", timeout: 30000 });
+      const fileResponse = await axios.get(cv.fileUrl, { responseType: "arraybuffer" });
       const fileBuffer = Buffer.from(fileResponse.data);
       const fileBlob = new Blob([fileBuffer], { type: "application/pdf" });
       const formData = new FormData();
       formData.append("file", fileBlob, "cv.pdf");
 
-      const aiResponse = await axios.post("https://cv-recommender-306785532444.asia-southeast2.run.app/recommend", formData, {
+      const aiResponse = await axios.post("https://cv-recommender-306785532444.asia-southeast2.run.app/recommend-full", formData, {
          headers: {
             "Content-Type": "multipart/form-data",
          },
-         timeout: 55000,
       });
 
-      const analysisResult = aiResponse.data;
+      let analysisResult = aiResponse.data;
+
+      // Clean analysis result with Gen AI if key is available
+      if (process.env.DEEPSEEK_API_KEY) {
+         try {
+            analysisResult = await cleanAnalysisResult(analysisResult);
+         } catch (cleanErr) {
+            console.error("Gen AI cleaning failed, falling back to raw data:", cleanErr);
+         }
+      }
+
       const endTime = Date.now();
       const scanDurationSeconds = Math.round((endTime - startTime) / 1000);
 

@@ -1,20 +1,30 @@
 import cors from "cors";
 import dotenv from "dotenv";
 import express from "express";
+import fs from "fs";
 import helmet from "helmet";
 import morgan from "morgan";
+import path from "path";
 import routes from "./routes";
 
 dotenv.config();
+
+const uploadsPath = path.resolve(process.cwd(), "uploads");
+
+if (!fs.existsSync(uploadsPath)) {
+   fs.mkdirSync(uploadsPath);
+}
 
 const app = express();
 const port = process.env.PORT || 3000;
 
 app.use(helmet());
 app.use(cors());
-app.use(morgan(process.env.NODE_ENV === "production" ? "combined" : "dev"));
+app.use(morgan("dev"));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
+
+app.use("/uploads", express.static(uploadsPath));
 
 app.use("/api", routes);
 
@@ -35,10 +45,8 @@ app.use(
    },
 );
 
-if (process.env.VERCEL !== "1") {
-   app.listen(port, () => {
-      console.log(`Server is running on port ${port}`);
-   });
-}
+app.listen(port, () => {
+   console.log(`Server is running on port ${port}`);
+});
 
 export default app;

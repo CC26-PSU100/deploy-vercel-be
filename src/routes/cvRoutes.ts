@@ -2,8 +2,21 @@ import { Router } from 'express';
 import * as cvController from '../controllers/cvController';
 import { authenticate, optionalAuthenticate } from '../middleware/auth';
 import multer from 'multer';
+import path from 'path';
+import crypto from 'crypto';
 
 const router = Router();
+
+const storage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    cb(null, 'uploads/');
+  },
+  filename: (req, file, cb) => {
+    const originalName = path.parse(file.originalname).name.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const hashing = crypto.randomBytes(4).toString('hex');
+    cb(null, `cv-${originalName}-${hashing}.pdf`);
+  }
+});
 
 const fileFilter = (req: any, file: Express.Multer.File, cb: multer.FileFilterCallback) => {
   if (file.mimetype === 'application/pdf') {
@@ -14,7 +27,7 @@ const fileFilter = (req: any, file: Express.Multer.File, cb: multer.FileFilterCa
 };
 
 const upload = multer({
-  storage: multer.memoryStorage(),
+  storage,
   fileFilter,
   limits: { fileSize: 5 * 1024 * 1024 }
 });
